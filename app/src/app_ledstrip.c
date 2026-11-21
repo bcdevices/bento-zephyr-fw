@@ -54,7 +54,7 @@ int app_ledstrip_run(void)
 	return app_ledstrip_set_rgb(c->r, c->g, c->b);
 }
 
-int app_ledstrip_set_rgb(uint8_t r, uint8_t g, uint8_t b)
+static int ledstrip_write(uint8_t r, uint8_t g, uint8_t b)
 {
 	if (!device_is_ready(strip)) {
 		return -ENODEV;
@@ -67,6 +67,68 @@ int app_ledstrip_set_rgb(uint8_t r, uint8_t g, uint8_t b)
 	}
 
 	return led_strip_update_rgb(strip, pixels, NUM_LEDS);
+}
+
+/*
+ * Blinking runs on the system workqueue, so it keeps going after the shell
+ * command returns. Setting a fixed colour or turning the LED off stops it.
+ */
+static struct led_rgb blink_color;
+static uint32_t blink_half_period_ms;
+static bool blink_lit;
+
+static void blink_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(blink_work, blink_handler);
+
+static void blink_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	blink_lit = !blink_lit;
+	if (blink_lit) {
+		(void)ledstrip_write(blink_color.r, blink_color.g, blink_color.b);
+	} else {
+		(void)ledstrip_write(0, 0, 0);
+	}
+
+	k_work_schedule(&blink_work, K_MSEC(blink_half_period_ms));
+}
+
+static void blink_stop(void)
+{
+	struct k_work_sync sync;
+
+	(void)k_work_cancel_delayable_sync(&blink_work, &sync);
+}
+
+int app_ledstrip_set_rgb(uint8_t r, uint8_t g, uint8_t b)
+{
+	blink_stop();
+
+	return ledstrip_write(r, g, b);
+}
+
+int app_ledstrip_blink(uint8_t r, uint8_t g, uint8_t b, uint32_t period_ms)
+{
+	if (!device_is_ready(strip)) {
+		return -ENODEV;
+	}
+
+	if (period_ms < 100 || period_ms > 10000) {
+		return -EINVAL;
+	}
+
+	blink_stop();
+
+	blink_color = (struct led_rgb){ .r = r, .g = g, .b = b };
+	blink_half_period_ms = period_ms / 2;
+	blink_lit = true;
+
+	int rc = ledstrip_write(r, g, b);
+
+	k_work_schedule(&blink_work, K_MSEC(blink_half_period_ms));
+
+	return rc;
 }
 
 int app_ledstrip_off(void)

@@ -123,11 +123,50 @@ static int cmd_ledstrip_off(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+static int cmd_ledstrip_blink(const struct shell *sh, size_t argc, char **argv)
+{
+	unsigned long r, g, b, period_ms = 1000;
+	int rc;
+
+	r = strtoul(argv[1], NULL, 0);
+	g = strtoul(argv[2], NULL, 0);
+	b = strtoul(argv[3], NULL, 0);
+	if (argc > 4) {
+		period_ms = strtoul(argv[4], NULL, 0);
+	}
+
+	if (r > 255 || g > 255 || b > 255) {
+		shell_error(sh, "each channel must be 0..255");
+		return -EINVAL;
+	}
+
+	if (period_ms < 100 || period_ms > 10000) {
+		shell_error(sh, "period_ms must be 100..10000");
+		return -EINVAL;
+	}
+
+	rc = app_ledstrip_blink((uint8_t)r, (uint8_t)g, (uint8_t)b,
+				(uint32_t)period_ms);
+	if (rc) {
+		shell_error(sh, "blink failed: %d", rc);
+		return rc;
+	}
+
+	shell_print(sh, "ledstrip blinking %lu,%lu,%lu every %lu ms",
+		    r, g, b, period_ms);
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_ledstrip,
 	SHELL_CMD_ARG(set, NULL,
 		"Set every pixel to an RGB color.\n"
 		"Usage: bento ledstrip set <r> <g> <b>   (0..255 each)",
 		cmd_ledstrip_set, 4, 0),
+	SHELL_CMD_ARG(blink, NULL,
+		"Blink every pixel between an RGB color and off.\n"
+		"Usage: bento ledstrip blink <r> <g> <b> [period_ms]\n"
+		"  (0..255 each; period_ms 100..10000, default 1000)",
+		cmd_ledstrip_blink, 4, 1),
 	SHELL_CMD(off, NULL, "Turn the LED strip off.", cmd_ledstrip_off),
 	SHELL_SUBCMD_SET_END
 );
