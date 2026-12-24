@@ -26,3 +26,54 @@
 		rx-fifo-size = <1024>;
 	};
 };
+
+/*
+ * OLED W 2 Click (MIKROE-6793) in the mikroBUS socket: a 128x32 white
+ * OLED (Midas MCOT128032CY, SSD1306-class controller) on 4-wire SPI.
+ *
+ *   Click pin   Signal   Bento
+ *   ---------   ------   -----------------------------------------------
+ *   CS          CS       GP6, &spi1 cs-gpios index 1 (reg = <1> below)
+ *   SCK/MOSI    SPI      GP10 / GP11 (SPI1)
+ *   RST         RES#     GP34 (gpio0_hi 2). Also the click's ID SEL: it
+ *                        must be high for CS to reach the display.
+ *   PWM         D/C#     GP31, so it is taken out of the PWM peripheral
+ *                        below and driven as a plain GPIO.
+ *
+ * With no click fitted the SPI writes go nowhere and the app runs as
+ * before; "bento oled print" still answers, but nothing lights up.
+ */
+/ {
+	chosen {
+		zephyr,display = &oled;
+	};
+};
+
+/* GP31 is the click's D/C# line here, not mikroBUS PWM1 (channel 7B). */
+&pwm {
+	pinctrl-0 = <&pwm_ch7a_default>;
+};
+
+&spi1 {
+	oled: ssd1306@1 {
+		compatible = "solomon,ssd1306fb";
+		reg = <1>;
+		spi-max-frequency = <4000000>;
+		data-cmd-gpios = <&gpio0_lo 31 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0_hi 2 GPIO_ACTIVE_LOW>;
+		width = <128>;
+		height = <32>;
+		segment-offset = <0>;
+		page-offset = <0>;
+		display-offset = <0>;
+		multiplex-ratio = <31>;
+		/*
+		 * Orientation. If text shows mirrored or upside down on the
+		 * fitted click, toggle segment-remap and/or com-invdir.
+		 */
+		segment-remap;
+		com-invdir;
+		com-sequential;
+		prechargep = <0x22>;
+	};
+};

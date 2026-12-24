@@ -37,10 +37,10 @@ encoded in `boards/blueclover/bento/bento_rp2350b_m33.dts` and
 | GP28 | 29       | NC                               | —                                            | —                                         |
 | GP29 | 36       | NC                               | —                                            | —                                         |
 | GP30 | 38       | RP_PWM0 / AUDIO_IN               | Buzzer PWM (channel 7A)                      | `pwm_ch7a_default`                        |
-| GP31 | 39       | RP_PWM1                          | mikroBUS PWM (channel 7B)                    | `pwm_ch7b_default`                        |
+| GP31 | 39       | RP_PWM1                          | mikroBUS PWM (channel 7B); OLED W 2 D/C in `app` | `pwm_ch7b_default`; `app.overlay` GPIO |
 | GP32 | 40       | RP_PWM2                          | NC (channel 8A reserved in pinctrl comment)  | —                                         |
 | GP33 | 42       | NC                               | —                                            | —                                         |
-| GP34 | 43       | RP_S0                            | mikroBUS RST                                 | (no DTS node — app-driven)                |
+| GP34 | 43       | RP_S0                            | mikroBUS RST                                 | `app.overlay` OLED reset-gpios            |
 | GP35 | 44       | RP_S1 / RELAY_S_IN               | 5V relay enable                              | `relay_5v` regulator (`gpio0_hi 3`)       |
 | GP36 | 45       | NC                               | —                                            | —                                         |
 | GP37 | 46       | RP_S3                            | spare                                        | —                                         |

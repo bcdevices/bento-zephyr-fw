@@ -127,13 +127,17 @@ for the board peripherals:
 ```sh
 bento buzzer beep [freq_hz] [duration_ms]
 bento buzzer sweep                           # startup note sweep
-bento buzzer play [twinkle | ode | "<rtttl>"]
+bento buzzer play [<tune> | "<rtttl>"]
+bento buzzer list                            # jukebox tunes
 bento ledstrip set <r> <g> <b>               # 0..255 each
 bento ledstrip off
 bento sensor read                            # BME280
+bento oled print <text...>                   # OLED W 2 Click; '|' = new row
+bento oled clear
+bento oled font [n]                          # list fonts, or pick one
 ```
 
-`bento buzzer play` plays a built-in tune (`twinkle`, the default, or `ode`)
+`bento buzzer play` plays a jukebox tune by name (`twinkle` is the default)
 or a quoted [RTTTL](https://en.wikipedia.org/wiki/Ring_Tone_Text_Transfer_Language)
 string. Any argument containing `:` is treated as RTTTL. The command blocks
 until the tune ends, then prints `played <n> notes`, where `n` includes
@@ -151,8 +155,60 @@ played 8 notes
   notes. The RX ring buffer is the same size, so a host can send a whole
   tune in one write. The parser accepts at most 256 notes.
 
-The RTTTL parser has no Zephyr dependencies, and its unit tests run on the
-host:
+#### Jukebox
+
+`bento buzzer list` shows the tunes built into the firmware, one per line:
+
+```sh
+bento:~$ bento buzzer list
+tune twinkle: 14 notes, 8.0 s, Twinkle, Twinkle, Little Star
+tune ode: 15 notes, 6.8 s, Ode to Joy (Beethoven)
+tune jingle: 26 notes, 10.7 s, Jingle Bells (chorus)
+tune merry: 30 notes, 9.0 s, We Wish You a Merry Christmas
+tune tree: 15 notes, 6.9 s, O Christmas Tree
+tune mary: 26 notes, 13.7 s, Mary Had a Little Lamb
+tune jacques: 32 notes, 13.7 s, Frere Jacques
+tune elise: 40 notes, 11.5 s, Fur Elise (Beethoven), opening
+tune charge: 6 notes, 1.5 s, Charge! (fanfare)
+tune shave: 8 notes, 2.6 s, Shave and a Haircut
+10 tunes
+```
+
+A test plan picks a song by name (`bento buzzer play jingle`). To add one,
+append a row to `app/src/tunes.c`; `make test` checks that every row parses.
+Tunes that are only needed by one test plan can stay in that plan as RTTTL.
+
+#### OLED W 2 Click
+
+With an [OLED W 2 Click](https://www.mikroe.com/oled-w-2-click) (128x32,
+SPI) in the mikroBUS socket, `bento oled print` shows text on it:
+
+```sh
+bento:~$ bento oled print Hello from the PLT
+oled shows 2 rows
+row 1: Hello from
+row 2: the PLT
+bento:~$ bento oled print Now playing|jingle
+oled shows 2 rows
+row 1: Now playing
+row 2: jingle
+```
+
+- Words wrap at spaces; `|` starts a new row. Quoting is optional.
+- The default font is the smallest (10x16 px: 12 columns x 2 rows).
+  `bento oled font` lists the fonts and `bento oled font <n>` picks a bigger
+  one; the last text is redrawn.
+- Text that does not fit prints `text too long: ...` and leaves the display
+  unchanged, so a test plan fails instead of showing half a message.
+- The `row` lines never appear in the echoed command, so a plan can match on
+  them. The display has no read-back, so this checks that the firmware drew
+  the text, not that the panel lit up.
+- The click's D/C line is mikroBUS PWM (GP31), so the `app` image drives
+  GP31 as a GPIO instead of PWM channel 7B. Wiring is in `app/app.overlay`.
+- At boot the app shows `PLT Bento` / `ready`.
+
+The RTTTL parser, the jukebox table and the OLED text layout have no Zephyr
+dependencies, and their unit tests run on the host:
 
 ```sh
 make test

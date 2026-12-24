@@ -111,6 +111,12 @@ test:
 	$(HOST_CC) $(HOST_TEST_CFLAGS) -Iapp/src -o build.host-test/test_rtttl \
 	  tests/rtttl/test_rtttl.c app/src/rtttl.c
 	./build.host-test/test_rtttl
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Iapp/src -o build.host-test/test_tunes \
+	  tests/tunes/test_tunes.c app/src/tunes.c app/src/rtttl.c
+	./build.host-test/test_tunes
+	$(HOST_CC) $(HOST_TEST_CFLAGS) -Iapp/src -o build.host-test/test_oled_layout \
+	  tests/oled_layout/test_oled_layout.c app/src/oled_layout.c
+	./build.host-test/test_oled_layout
 
 .PHONY: versions
 versions:
