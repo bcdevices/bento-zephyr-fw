@@ -11,6 +11,7 @@
 #include "app_buzzer.h"
 #include "app_sensor.h"
 #include "app_ledstrip.h"
+#include "app_oled.h"
 
 /*
  * Peripherals are exercised interactively through the USB CDC-ACM shell
@@ -38,6 +39,14 @@ int main(void)
 	}
 
 	app_ledstrip_set_rgb(0x00, 0x1f, 0x00);
+
+	/* Optional: an OLED W 2 Click in the mikroBUS socket. */
+	err = app_oled_setup();
+	if (err) {
+		printk("app_oled_setup() failed, err=%d\n", err);
+	} else {
+		(void)app_oled_show("PLT Bento|ready", NULL, NULL);
+	}
 
 	printk("Bento peripheral shell ready. Connect over USB serial.\n");
 

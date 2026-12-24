@@ -10,10 +10,11 @@
  *
  * Generic buses have their own built-in shell modules (gpio, i2c, spi,
  * sensor, adc). The commands here cover the board-specific peripherals
- * that lack a stock module: the PWM buzzer and the WS2812 RGB LED. They
- * are grouped under a "bento" root command.
+ * that lack a stock module: the PWM buzzer, the WS2812 RGB LED and the
+ * mikroBUS OLED W 2 Click. They are grouped under a "bento" root command.
  */
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -23,7 +24,9 @@
 
 #include "app_buzzer.h"
 #include "app_ledstrip.h"
+#include "app_oled.h"
 #include "app_sensor.h"
+#include "tunes.h"
 
 /* ---- buzzer ------------------------------------------------------------ */
 
@@ -73,34 +76,21 @@ static int cmd_buzzer_sweep(const struct shell *sh, size_t argc, char **argv)
 }
 
 /*
- * Tunes built into the firmware, played by name ("bento buzzer play ode").
- * The first one is played when no argument is given.
+ * Resolve the play argument: RTTTL if it has a ':', else a jukebox tune
+ * name (tunes.c). No argument plays the first tune.
  */
-static const struct {
-	const char *name;
-	const char *rtttl;
-} builtin_tunes[] = {
-	/* "Twinkle, Twinkle, Little Star", first line (traditional). 14 notes, 8 s. */
-	{ "twinkle", "twinkle:d=4,o=5,b=120:c,c,g,g,a,a,2g,f,f,e,e,d,d,2c" },
-	/* Beethoven, "Ode to Joy", opening (public domain). 15 notes, 7 s. */
-	{ "ode", "ode:d=4,o=5,b=140:e,e,f,g,g,f,e,d,c,c,d,e,e.,8d,2d" },
-};
-
-/* Resolve the play argument: RTTTL if it has a ':', else a built-in name. */
 static const char *find_tune(const char *arg)
 {
+	const struct tune *t;
+
 	if (arg == NULL) {
-		return builtin_tunes[0].rtttl;
+		return tunes_get(0)->rtttl;
 	}
 	if (strchr(arg, ':') != NULL) {
 		return arg;
 	}
-	for (size_t i = 0; i < ARRAY_SIZE(builtin_tunes); i++) {
-		if (strcmp(arg, builtin_tunes[i].name) == 0) {
-			return builtin_tunes[i].rtttl;
-		}
-	}
-	return NULL;
+	t = tunes_find(arg);
+	return (t != NULL) ? t->rtttl : NULL;
 }
 
 /*
@@ -120,8 +110,8 @@ static int cmd_buzzer_play(const struct shell *sh, size_t argc, char **argv)
 
 	if (tune == NULL) {
 		shell_error(sh, "unknown tune '%s'; built-in tunes:", argv[1]);
-		for (size_t i = 0; i < ARRAY_SIZE(builtin_tunes); i++) {
-			shell_error(sh, "  %s", builtin_tunes[i].name);
+		for (size_t i = 0; i < tunes_count(); i++) {
+			shell_error(sh, "  %s", tunes_get(i)->name);
 		}
 		return -ENOENT;
 	}
@@ -145,6 +135,33 @@ static int cmd_buzzer_play(const struct shell *sh, size_t argc, char **argv)
 	return 0;
 }
 
+/*
+ * "bento buzzer list": one line per jukebox tune, e.g.
+ *   tune jingle: 26 notes, 10.7 s, Jingle Bells (chorus)
+ */
+static int cmd_buzzer_list(const struct shell *sh, size_t argc, char **argv)
+{
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	for (size_t i = 0; i < tunes_count(); i++) {
+		const struct tune *t = tunes_get(i);
+		uint32_t ms = 0;
+		int count;
+
+		count = rtttl_parse(t->rtttl, tune_notes, ARRAY_SIZE(tune_notes),
+				    NULL);
+		for (int k = 0; k < count; k++) {
+			ms += tune_notes[k].duration_ms;
+		}
+		shell_print(sh, "tune %s: %d notes, %u.%u s, %s", t->name, count,
+			    (unsigned int)(ms / 1000U),
+			    (unsigned int)((ms % 1000U) / 100U), t->title);
+	}
+	shell_print(sh, "%u tunes", (unsigned int)tunes_count());
+	return 0;
+}
+
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_buzzer,
 	SHELL_CMD_ARG(beep, NULL,
 		"Sound the buzzer.\n"
@@ -153,11 +170,14 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_buzzer,
 	SHELL_CMD(sweep, NULL, "Play the startup note sweep.", cmd_buzzer_sweep),
 	SHELL_CMD_ARG(play, NULL,
 		"Play a tune; blocks until it finishes.\n"
-		"Usage: bento buzzer play [twinkle | ode | \"<rtttl>\"]\n"
+		"Usage: bento buzzer play [<tune> | \"<rtttl>\"]\n"
+		"  <tune>   a jukebox tune name; see bento buzzer list\n"
 		"  <rtttl>  e.g. \"name:d=4,o=5,b=120:c,d,e\" (quote it)\n"
 		"With no argument, plays twinkle.\n"
 		"Prints \"played <n> notes\"; n counts pauses (p) too.",
 		cmd_buzzer_play, 1, 1),
+	SHELL_CMD(list, NULL, "List the jukebox tunes bento buzzer play knows.",
+		  cmd_buzzer_list),
 	SHELL_SUBCMD_SET_END
 );
 
@@ -241,11 +261,139 @@ SHELL_STATIC_SUBCMD_SET_CREATE(sub_sensor,
 	SHELL_SUBCMD_SET_END
 );
 
+/* ---- oled -------------------------------------------------------------- */
+
+/*
+ * "bento oled print <text...>": the words are joined with single spaces,
+ * so quoting is optional. '|' starts a new row. Replies
+ *   oled shows <n> rows
+ *   row 1: <text>
+ * and the "row" lines never appear in the echoed command, so a test plan
+ * can match on them.
+ */
+static int cmd_oled_print(const struct shell *sh, size_t argc, char **argv)
+{
+	static char text[CONFIG_SHELL_CMD_BUFF_SIZE];
+	static oled_row_t rows[OLED_LAYOUT_MAX_ROWS];
+	struct app_oled_font f;
+	size_t needed = 0;
+	size_t len = 0;
+	int count;
+
+	text[0] = '\0';
+	for (size_t i = 1; i < argc; i++) {
+		int n = snprintf(text + len, sizeof(text) - len, "%s%s",
+				 (i > 1) ? " " : "", argv[i]);
+
+		if (n < 0 || (size_t)n >= sizeof(text) - len) {
+			shell_error(sh, "text too long");
+			return -E2BIG;
+		}
+		len += (size_t)n;
+	}
+
+	count = app_oled_show(text, rows, &needed);
+	if (count == -E2BIG &&
+	    app_oled_font_info(app_oled_font_current(), &f) == 0) {
+		shell_error(sh, "text too long: needs %u rows, font %d fits %u rows of %u",
+			    (unsigned int)needed, app_oled_font_current(), f.rows,
+			    f.cols);
+		return count;
+	}
+	if (count < 0) {
+		shell_error(sh, "oled print failed: %d", count);
+		return count;
+	}
+
+	shell_print(sh, "oled shows %d rows", count);
+	for (int r = 0; r < count; r++) {
+		shell_print(sh, "row %d: %s", r + 1, rows[r]);
+	}
+	return 0;
+}
+
+static int cmd_oled_clear(const struct shell *sh, size_t argc, char **argv)
+{
+	int rc;
+
+	ARG_UNUSED(argc);
+	ARG_UNUSED(argv);
+
+	rc = app_oled_clear();
+	if (rc) {
+		shell_error(sh, "oled clear failed: %d", rc);
+		return rc;
+	}
+	shell_print(sh, "oled cleared");
+	return 0;
+}
+
+static void print_font(const struct shell *sh, int idx)
+{
+	struct app_oled_font f;
+
+	if (app_oled_font_info(idx, &f) == 0) {
+		shell_print(sh, "font %d: %ux%u px, %u cols x %u rows%s", idx,
+			    f.width, f.height, f.cols, f.rows,
+			    (idx == app_oled_font_current()) ? " (current)" : "");
+	}
+}
+
+/* "bento oled font" lists the fonts; "bento oled font <n>" picks one. */
+static int cmd_oled_font(const struct shell *sh, size_t argc, char **argv)
+{
+	int count = app_oled_font_count();
+	int rc;
+
+	if (count < 0) {
+		shell_error(sh, "oled not ready: %d", count);
+		return count;
+	}
+
+	if (argc < 2) {
+		for (int i = 0; i < count; i++) {
+			print_font(sh, i);
+		}
+		return 0;
+	}
+
+	rc = app_oled_font_set((int)strtol(argv[1], NULL, 0));
+	if (rc == -EINVAL) {
+		shell_error(sh, "font must be 0..%d", count - 1);
+		return rc;
+	}
+	if (rc == -E2BIG) {
+		shell_warn(sh, "last text does not fit this font; display cleared");
+	} else if (rc) {
+		shell_error(sh, "font change failed: %d", rc);
+		return rc;
+	}
+	print_font(sh, app_oled_font_current());
+	return 0;
+}
+
+SHELL_STATIC_SUBCMD_SET_CREATE(sub_oled,
+	SHELL_CMD_ARG(print, NULL,
+		"Show text on the OLED W 2 Click, word-wrapped.\n"
+		"Usage: bento oled print <text...>\n"
+		"  '|' starts a new row, e.g. bento oled print Now playing|jingle\n"
+		"Leaves the display unchanged if the text does not fit.",
+		cmd_oled_print, 2, 16),
+	SHELL_CMD(clear, NULL, "Clear the OLED.", cmd_oled_clear),
+	SHELL_CMD_ARG(font, NULL,
+		"List fonts, or pick one and redraw.\n"
+		"Usage: bento oled font [n]",
+		cmd_oled_font, 1, 1),
+	SHELL_SUBCMD_SET_END
+);
+
 /* ---- root -------------------------------------------------------------- */
 
 SHELL_STATIC_SUBCMD_SET_CREATE(sub_bento,
 	SHELL_CMD(buzzer, &sub_buzzer, "Buzzer (PWM) commands.", NULL),
 	SHELL_CMD(ledstrip, &sub_ledstrip, "WS2812 RGB LED commands.", NULL),
+	SHELL_CMD(oled, &sub_oled, "OLED W 2 Click (mikroBUS) text commands.",
+		  NULL),
 	SHELL_CMD(sensor, &sub_sensor, "BME280 environmental sensor commands.",
 		  NULL),
 	SHELL_SUBCMD_SET_END

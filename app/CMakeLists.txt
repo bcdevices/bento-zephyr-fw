@@ -37,4 +37,7 @@ target_sources(app PRIVATE
   src/app_sensor.c
   src/app_ledstrip.c
   src/app_shell.c
+  src/tunes.c
+  src/oled_layout.c
+  src/app_oled.c
 )
