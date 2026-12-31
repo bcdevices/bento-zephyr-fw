@@ -116,6 +116,13 @@ once per packet.
 If SOFs stop arriving for `RPI_PICO_LINK_DEAD_MS` while the device is not
 suspended, the host has stopped servicing the port.
 
+The check reads the `SOF_RD` frame counter itself, every
+`RPI_PICO_LINK_POLL_MS`. It cannot rely on the ISR for this: the SOF interrupt
+is off (`CONFIG_UDC_ENABLE_SOF`), so on an idle link with no line errors the ISR
+does not run at all. Up to v1.0.5 only the ISR sampled the counter, so a healthy
+port that carried no data for about 2 s was declared dead and re-attached. That
+closed the port in the middle of `bento buzzer play`.
+
 Recovery is a two-rung ladder exposed to the application:
 
   - `udc_rpi_pico_try_wakeup()` signals remote wakeup, which preserves

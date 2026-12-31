@@ -1,5 +1,5 @@
 diff --git i/drivers/usb/udc/udc_rpi_pico.c w/drivers/usb/udc/udc_rpi_pico.c
-index b0fb2fcf44f..6d00ea81b6c 100644
+index b0fb2fcf44f..dcb23f37796 100644
 --- i/drivers/usb/udc/udc_rpi_pico.c
 +++ w/drivers/usb/udc/udc_rpi_pico.c
 @@ -23,6 +23,27 @@
@@ -201,18 +201,18 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +			k_event_post(&priv->events,
 +				     BIT(RPI_PICO_EVT_XFER_FINISHED));
 +			return;
- 		}
++		}
 +
 +		if (zlp) {
 +			udc_ep_buf_clear_zlp(buf);
-+		}
+ 		}
 +	} else {
 +		atomic_set_bit(&priv->xfer_finished, udc_ep_to_bnum(ep));
 +		k_event_post(&priv->events, BIT(RPI_PICO_EVT_XFER_FINISHED));
  	}
  }
  
-@@ -630,16 +748,114 @@ static void rpi_pico_handle_buff_status_out(const struct device *dev, const uint
+@@ -630,16 +748,150 @@ static void rpi_pico_handle_buff_status_out(const struct device *dev, const uint
  	net_buf_add_mem(buf, ep_data->buf, MIN(len, net_buf_tailroom(buf)));
  
  	if (net_buf_tailroom(buf) && len == udc_mps_ep_size(ep_cfg)) {
@@ -241,6 +241,28 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  }
  
 +/*
++ * Record whether frames have arrived since the last sample. Call with
++ * interrupts locked: the ISR updates the same fields.
++ *
++ * The SOF interrupt is off unless CONFIG_UDC_ENABLE_SOF is set, so the ISR does
++ * not run on an idle link and its own SOF tracking goes stale. SOF_RD keeps
++ * counting in hardware. It wraps every 2048 frames, far slower than the
++ * RPI_PICO_LINK_POLL_MS poll.
++ */
++static void rpi_pico_sample_sof(const struct device *dev)
++{
++	const struct rpi_pico_config *config = dev->config;
++	struct rpi_pico_data *priv = udc_get_private(dev);
++	usb_hw_t *base = config->base;
++	uint32_t sof = sys_read32((mm_reg_t)&base->sof_rd) & USB_SOF_RD_BITS;
++
++	if (sof != priv->last_sof) {
++		priv->last_sof = sof;
++		priv->last_sof_time = k_uptime_get_32();
++	}
++}
++
++/*
 + * Keyed on SOF loss, not on RX_TIMEOUT: wedges occur with no RX_TIMEOUT at all.
 + * A host sends a SOF every 1 ms on any live bus, so prolonged silence means it
 + * has stopped servicing us rather than having nothing to send -- which is why
@@ -249,7 +271,8 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +static bool udc_rpi_pico_link_is_dead(const struct device *dev)
 +{
 +	struct rpi_pico_data *priv = udc_get_private(dev);
-+	uint32_t now = k_uptime_get_32();
++	unsigned int key;
++	bool dead;
 +
 +	/* Not attached yet, or still enumerating. */
 +	if (!priv->sof_seen) {
@@ -261,7 +284,15 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +		return false;
 +	}
 +
-+	return (now - priv->last_sof_time) > RPI_PICO_LINK_DEAD_MS;
++	/* Locked so the ISR cannot move last_sof_time past the current time
++	 * and make the unsigned difference wrap.
++	 */
++	key = irq_lock();
++	rpi_pico_sample_sof(dev);
++	dead = (k_uptime_get_32() - priv->last_sof_time) > RPI_PICO_LINK_DEAD_MS;
++	irq_unlock(key);
++
++	return dead;
 +}
 +
 +/*
@@ -278,6 +309,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +	const struct rpi_pico_config *config = dev->config;
 +	struct rpi_pico_data *priv = udc_get_private(dev);
 +	usb_hw_t *base = config->base;
++	unsigned int key;
 +
 +	/* One attempt: measured across five link deaths, wakeup only ever
 +	 * succeeded on the first try, so retrying just delays the reattach.
@@ -287,6 +319,10 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +	rpi_pico_bit_set((mm_reg_t)&base->sie_ctrl, USB_SIE_CTRL_RESUME_BITS);
 +
 +	k_msleep(RPI_PICO_WAKEUP_WAIT_MS);
++
++	key = irq_lock();
++	rpi_pico_sample_sof(dev);
++	irq_unlock(key);
 +
 +	/* Frames arriving after the mark are what proves the host resumed us. */
 +	return priv->last_sof_time != priv->recovery_mark_ms;
@@ -329,7 +365,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  static void rpi_pico_handle_buff_status(const struct device *dev)
  {
  	const struct rpi_pico_config *config = dev->config;
-@@ -649,12 +865,21 @@ static void rpi_pico_handle_buff_status(const struct device *dev)
+@@ -649,12 +901,21 @@ static void rpi_pico_handle_buff_status(const struct device *dev)
  
  	buf_status = sys_read32((mm_reg_t)&base->buf_status);
  
@@ -352,7 +388,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  		/* Odd bits in the register correspond to OUT endpoints */
  		if (i & 1U) {
  			ep = USB_EP_DIR_OUT | (i >> 1U);
-@@ -668,6 +893,24 @@ static void rpi_pico_handle_buff_status(const struct device *dev)
+@@ -668,6 +929,24 @@ static void rpi_pico_handle_buff_status(const struct device *dev)
  	}
  }
  
@@ -377,7 +413,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  static void rpi_pico_isr_handler(const struct device *dev)
  {
  	const struct rpi_pico_config *config = dev->config;
-@@ -716,16 +959,56 @@ static void rpi_pico_isr_handler(const struct device *dev)
+@@ -716,16 +995,56 @@ static void rpi_pico_isr_handler(const struct device *dev)
  		sie_status_clr(dev, USB_SIE_STATUS_VBUS_DETECTED_BITS);
  	}
  
@@ -402,9 +438,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +	{
 +		uint32_t sof = sys_read32((mm_reg_t)&base->sof_rd) &
 +			       USB_SOF_RD_BITS;
- 
--		priv->rwu_pending = false;
--		udc_submit_event(dev, UDC_EVT_RESUME, 0);
++
 +		if (sof != priv->last_sof) {
 +			priv->last_sof = sof;
 +			priv->last_sof_time = k_uptime_get_32();
@@ -424,7 +458,9 @@ index b0fb2fcf44f..6d00ea81b6c 100644
 +			}
 +		}
 +	}
-+
+ 
+-		priv->rwu_pending = false;
+-		udc_submit_event(dev, UDC_EVT_RESUME, 0);
 +	if (status & USB_INTS_DEV_SUSPEND_BITS) {
 +		uint32_t idle_ms = k_uptime_get_32() - priv->last_sof_time;
 +
@@ -443,7 +479,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  	}
  
  	if (status & USB_INTR_DEV_RESUME_FROM_HOST_BITS) {
-@@ -737,15 +1020,13 @@ static void rpi_pico_isr_handler(const struct device *dev)
+@@ -737,15 +1056,13 @@ static void rpi_pico_isr_handler(const struct device *dev)
  		udc_submit_event(dev, UDC_EVT_RESUME, 0);
  	}
  
@@ -464,7 +500,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  		handled |= USB_INTS_BUS_RESET_BITS;
  		sie_status_clr(dev, USB_SIE_STATUS_BUS_RESET_BITS);
  
-@@ -762,14 +1043,22 @@ static void rpi_pico_isr_handler(const struct device *dev)
+@@ -762,14 +1079,22 @@ static void rpi_pico_isr_handler(const struct device *dev)
  		 * DATA PID is too much overhead since the endpoint is halted
  		 * anyway.
  		 */
@@ -489,7 +525,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  		udc_submit_event(dev, UDC_EVT_ERROR, -EINVAL);
  	}
  
-@@ -777,24 +1066,17 @@ static void rpi_pico_isr_handler(const struct device *dev)
+@@ -777,24 +1102,17 @@ static void rpi_pico_isr_handler(const struct device *dev)
  		sie_status_clr(dev, USB_SIE_STATUS_RX_OVERFLOW_BITS);
  		handled |= USB_INTS_ERROR_RX_OVERFLOW_BITS;
  
@@ -514,7 +550,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  	}
  
  	/*
-@@ -975,6 +1257,17 @@ static int udc_rpi_pico_ep_clear_halt(const struct device *dev,
+@@ -975,6 +1293,17 @@ static int udc_rpi_pico_ep_clear_halt(const struct device *dev,
  		/* Cancel responds with a STALL handshake.*/
  		rpi_pico_ep_cancel(dev, cfg->addr);
  	} else {
@@ -532,7 +568,7 @@ index b0fb2fcf44f..6d00ea81b6c 100644
  		rpi_pico_bit_clr(buf_ctrl_reg, USB_BUF_CTRL_STALL);
  	}
  
-@@ -1064,6 +1357,13 @@ static int udc_rpi_pico_enable(const struct device *dev)
+@@ -1064,6 +1393,13 @@ static int udc_rpi_pico_enable(const struct device *dev)
  	sys_write32(USB_SIE_CTRL_EP0_INT_1BUF_BITS, (mm_reg_t)&base->sie_ctrl);
  
  	/* Enable interrupts */
