@@ -6,7 +6,9 @@
 # Builds the Bento demo app and blinky, plus blinky for the demo boards
 # (NUCLEO-F439ZI, NUCLEO-L011K4), and archives the resulting hex images:
 #
-#   bento_app.hex, bento_blinky.hex
+#   BZF_CMP-480_<version>.hex      Bento app; <version> is the git tag, e.g.
+#                                  v1.0.5, or v1.0.5-3-g<commit> between tags
+#   bento_blinky.hex
 #   nucleo_f439zi_blinky.hex       USB CDC-ACM shell (default)
 #   nucleo_f439zi_blinky_uart.hex  UART command on the ST-LINK VCP
 #   nucleo_l011k4_blinky.hex       UART command (no USB on this part)
@@ -87,8 +89,10 @@ jobs:
         run: |
           set -eu
           BUILD_DIR="build.${BOARD}/rp2350b/m33"
+          VERSION="$(sed -n 's/^GIT_DESC = //p' GIT-VERSION-FILE)"
+          test -n "${VERSION}"
           install -d artifacts
-          install -m 644 "${BUILD_DIR}/app/zephyr/zephyr.hex" artifacts/bento_app.hex
+          install -m 644 "${BUILD_DIR}/app/zephyr/zephyr.hex" "artifacts/BZF_CMP-480_${VERSION}.hex"
           install -m 644 "${BUILD_DIR}/blinky/zephyr/zephyr.hex" artifacts/bento_blinky.hex
 
       # Demo boards build blinky only (`app` is Bento-only). Their build dir
