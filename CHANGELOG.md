@@ -5,6 +5,14 @@ All notable changes to this firmware are listed here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Dates are the dates of the tagged commits.
 
+## [Unreleased]
+
+### Fixed
+
+- The USB port no longer drops after about 2 seconds without data. The USB
+  driver mistook a quiet connection for a dead one and reconnected, which closed
+  the shell in the middle of `bento buzzer play`. (BZF-3)
+
 ## [1.0.5] - 2026-12-31
 
 ### Changed
